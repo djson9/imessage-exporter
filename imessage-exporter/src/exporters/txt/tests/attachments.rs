@@ -5,7 +5,7 @@ use crate::{
     app::{compatibility::attachment_manager::AttachmentManagerMode, export_type::ExportType},
     exporters::{
         formatter::{AttachmentRender, MessageFormatter},
-        shared::test_support::{config, export_file, with_me},
+        shared::test_support::{clone_config, config, export_file, live_photo_attachment, with_me},
     },
 };
 
@@ -396,5 +396,39 @@ fn can_format_txt_attachment_audio_transcript() {
     assert_eq!(
         actual,
         AttachmentRender::Embedded("Audio Message.caf\nTranscription: Test".to_string())
+    );
+}
+
+#[test]
+fn can_format_txt_attachment_live_photo() {
+    let config = clone_config(ExportType::Txt);
+    let exporter = TXT::new(&config).unwrap();
+
+    let message = Config::fake_message();
+    let attachment = live_photo_attachment(true);
+
+    let actual = exporter.format_attachment(&attachment, &message, &AttachmentMeta::default());
+
+    assert_eq!(
+        actual,
+        AttachmentRender::Embedded(
+            "attachments/orphaned/7.HEIC\nattachments/orphaned/7.mov".to_string()
+        )
+    );
+}
+
+#[test]
+fn cant_format_txt_attachment_live_photo_without_video() {
+    let config = clone_config(ExportType::Txt);
+    let exporter = TXT::new(&config).unwrap();
+
+    let message = Config::fake_message();
+    let attachment = live_photo_attachment(false);
+
+    let actual = exporter.format_attachment(&attachment, &message, &AttachmentMeta::default());
+
+    assert_eq!(
+        actual,
+        AttachmentRender::Embedded("attachments/orphaned/7.HEIC".to_string())
     );
 }

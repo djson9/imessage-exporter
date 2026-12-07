@@ -78,6 +78,7 @@ This tool targets the current latest public release for Messages.app. It may wor
     - Embeds in HTML exports (including `<img>`, `<video>`, and `<audio>`)
       - [Audio messages](https://support.apple.com/guide/messages/send-an-audio-message-icht204ef108/mac) include embedded transcripts
   - Attachment date metadata is set to the date and time of message receipt
+  - Live Photos: the video half, which Messages stores beside the photo without a database row, is copied next to the exported photo and linked from HTML exports
 - Expressives
   - Detects both bubble and screen [effects](https://support.apple.com/en-us/104970)
   - Messages sent with expressives are annotated

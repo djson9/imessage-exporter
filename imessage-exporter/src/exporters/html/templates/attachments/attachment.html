@@ -1,6 +1,9 @@
 {%- match variant -%}
-{%- when AttachmentVariant::Image -%}
+{%- when AttachmentVariant::Image { live_photo_video } -%}
 <img src="{{ embed_path }}" {%- if lazy %} loading="lazy" {%- endif %}>
+{%- if let Some(live_photo_video) = live_photo_video -%}
+<a class="live_photo" href="{{ live_photo_video }}">Live Photo video</a>
+{%- endif -%}
 {%- when AttachmentVariant::Video { media_type } -%}
 <video controls>
     <source src="{{ embed_path }}" type="{{ media_type }}">

@@ -184,6 +184,8 @@ pub(super) struct PlacemarkVM<'a> {
 #[template(path = "attachments/attachment.txt")]
 pub(super) struct AttachmentVM<'a> {
     pub embed_path: String,
+    /// Path to the video half of a Live Photo, when exported.
+    pub live_photo_video: Option<String>,
     pub transcription: Option<&'a str>,
 }
 

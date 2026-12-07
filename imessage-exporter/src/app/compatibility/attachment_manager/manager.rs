@@ -157,6 +157,8 @@ impl AttachmentManager {
 
     /// Carry out a [`Plan`]. Return `None` for [`Plan::Skip`]; in that case,
     /// use the source file in the export.
+    ///
+    /// For processed or reused output, also copy the video half of a Live Photo.
     pub(crate) fn execute<'a>(
         &self,
         plan: Plan<'a>,
@@ -164,13 +166,13 @@ impl AttachmentManager {
         attachment: &'a Attachment,
         config: &Config,
     ) -> Result<Option<ExportFile<'a>>, ConversionError> {
-        match plan {
-            Plan::Skip => Ok(None),
-            Plan::Reuse(file) => Ok(Some(file)),
-            Plan::Process { target } => {
-                self.process(message, attachment, config, &target).map(Some)
-            }
-        }
+        let mut file = match plan {
+            Plan::Skip => return Ok(None),
+            Plan::Reuse(file) => file,
+            Plan::Process { target } => self.process(message, attachment, config, &target)?,
+        };
+        Self::copy_live_photo_video(&mut file, message, attachment, config);
+        Ok(Some(file))
     }
 
     /// Decrypt (when needed), copy or convert, and write the attachment to the
@@ -287,6 +289,7 @@ impl AttachmentManager {
             path: to,
             media_type: new_media_type.unwrap_or(mime_type),
             name: target.name(),
+            live_photo_video: None,
         };
 
         // Remove the temporary file used for decryption, if it exists
@@ -295,5 +298,143 @@ impl AttachmentManager {
         }
 
         Ok(file)
+    }
+
+    // MARK: Live Photos
+    /// Copy the video half of a Live Photo, unchanged, next to the exported
+    /// still as `<still stem>.mov` and record it on `file`. Leave an existing
+    /// copy in place. A failure is reported but does not affect the still.
+    fn copy_live_photo_video(
+        file: &mut ExportFile<'_>,
+        message: &Message,
+        attachment: &Attachment,
+        config: &Config,
+    ) {
+        let Some(source) = attachment.live_photo_video_path(
+            &config.options.platform,
+            &config.options.db_path,
+            config.options.attachment_root.as_deref(),
+        ) else {
+            return;
+        };
+
+        let to = file.path.with_extension("mov");
+        if !to.exists() {
+            let mut from = source.clone();
+            let mut is_temp = false;
+
+            // Handle encrypted files from iOS backups
+            if let Some(backup) = &config.data_source.backup
+                && backup.is_encrypted()
+            {
+                match decrypt_file(backup, &from) {
+                    Ok(decrypted_path) => {
+                        from = decrypted_path;
+                        is_temp = true;
+                    }
+                    Err(why) => {
+                        eprintln!("Unable to decrypt {}: {why}", from.display());
+                        return;
+                    }
+                }
+            }
+
+            copy_raw(&from, &to);
+
+            // Update file metadata; a decrypted file takes the original's metadata
+            update_file_metadata(&source, &to, message, config);
+
+            // Remove the temporary file used for decryption, if it exists
+            if is_temp && let Err(why) = remove_file(&from) {
+                eprintln!("Unable to remove encrypted file {}: {why}", from.display());
+            }
+
+            // `copy_raw` reports its own failures
+            if !to.exists() {
+                return;
+            }
+        }
+
+        file.live_photo_video = Some(to);
+    }
+}
+
+// MARK: Tests
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::{read, read_dir},
+        path::PathBuf,
+    };
+
+    use imessage_database::tables::attachment::Attachment;
+
+    use crate::{
+        app::{export_type::ExportType, runtime::Config},
+        exporters::shared::test_support::{clone_config, config, live_photo_attachment},
+    };
+
+    /// Plan and execute an export of `attachment`, returning the exported
+    /// still and Live Photo video paths, or [`None`] when nothing was copied.
+    fn export(config: &Config, attachment: &Attachment) -> Option<(PathBuf, Option<PathBuf>)> {
+        let manager = &config.options.attachment_manager;
+        let message = Config::fake_message();
+        let plan = manager.plan(&message, attachment, config).unwrap();
+        manager
+            .execute(plan, &message, attachment, config)
+            .unwrap()
+            .map(|file| (file.path, file.live_photo_video))
+    }
+
+    /// The per-conversation attachment directory for [`Config::fake_message`].
+    fn export_dir(config: &Config) -> PathBuf {
+        config.attachment_path().join("orphaned")
+    }
+
+    #[test]
+    fn can_copy_live_photo_video() {
+        let config = clone_config(ExportType::Html);
+        let attachment = live_photo_attachment(true);
+
+        let (still, video) = export(&config, &attachment).unwrap();
+
+        let expected = export_dir(&config).join("7.mov");
+        assert_eq!(still, export_dir(&config).join("7.HEIC"));
+        assert_eq!(video, Some(expected.clone()));
+        assert_eq!(read(&expected).unwrap(), b"video");
+    }
+
+    #[test]
+    fn cant_copy_live_photo_video_without_one() {
+        let config = clone_config(ExportType::Html);
+        let attachment = live_photo_attachment(false);
+
+        let (still, video) = export(&config, &attachment).unwrap();
+
+        assert!(still.exists());
+        assert_eq!(video, None);
+        assert!(!export_dir(&config).join("7.mov").exists());
+    }
+
+    #[test]
+    fn can_rerun_live_photo_export() {
+        let config = clone_config(ExportType::Html);
+        let attachment = live_photo_attachment(true);
+
+        let first = export(&config, &attachment).unwrap();
+        let second = export(&config, &attachment).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(second.1, Some(export_dir(&config).join("7.mov")));
+        assert_eq!(read_dir(export_dir(&config)).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn cant_copy_live_photo_video_when_disabled() {
+        let config = config(ExportType::Html);
+        let attachment = live_photo_attachment(true);
+
+        assert!(export(&config, &attachment).is_none());
+        assert!(!config.attachment_path().exists());
     }
 }

@@ -227,7 +227,10 @@ pub(super) struct AttachmentVM<'a> {
 }
 
 pub(super) enum AttachmentVariant<'a> {
-    Image,
+    Image {
+        /// Path to the video half of a Live Photo, when exported.
+        live_photo_video: Option<String>,
+    },
     Video {
         media_type: &'a str,
     },

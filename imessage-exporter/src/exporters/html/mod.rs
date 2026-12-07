@@ -694,7 +694,12 @@ impl<'a> HTML<'a> {
         let embed_path = self.config.relative_path(&file.path);
 
         let variant = match &file.media_type {
-            MediaType::Image(_) => AttachmentVariant::Image,
+            MediaType::Image(_) => AttachmentVariant::Image {
+                live_photo_video: file
+                    .live_photo_video
+                    .as_deref()
+                    .map(|video| self.config.relative_path(video)),
+            },
             // Duplicate the video source tag intentionally; see
             // https://github.com/ReagentX/imessage-exporter/issues/73
             MediaType::Video(media_type) => AttachmentVariant::Video { media_type },

@@ -1,2 +1,3 @@
-{{ embed_path }}{% if let Some(transcription) = transcription %}
+{{ embed_path }}{% if let Some(live_photo_video) = live_photo_video %}
+{{ live_photo_video }}{% endif %}{% if let Some(transcription) = transcription %}
 Transcription: {{ transcription }}{% endif %}

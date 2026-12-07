@@ -418,6 +418,10 @@ impl TXT<'_> {
     fn render_attachment(&self, file: &ExportFile<'_>, metadata: &AttachmentMeta) -> String {
         render_template(&AttachmentVM {
             embed_path: self.config.relative_path(&file.path),
+            live_photo_video: file
+                .live_photo_video
+                .as_deref()
+                .map(|video| self.config.relative_path(video)),
             transcription: metadata.transcription.as_deref(),
         })
     }

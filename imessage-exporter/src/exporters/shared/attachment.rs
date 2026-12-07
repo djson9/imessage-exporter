@@ -113,5 +113,6 @@ pub(crate) fn prepare_attachment<'a>(
             .map_or_else(|| PathBuf::from(name), PathBuf::from),
         media_type: attachment.mime_type(),
         name,
+        live_photo_video: None,
     }))
 }

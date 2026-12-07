@@ -1,8 +1,13 @@
+use std::fs::write;
+
 use imessage_database::tables::{attachment::Attachment, messages::Message, table::ME};
 
 use crate::{
     Config, Options,
-    app::{contacts::Name, export_type::ExportType},
+    app::{
+        compatibility::attachment_manager::AttachmentManagerMode, contacts::Name,
+        export_type::ExportType, test_dir::unique_test_dir,
+    },
     exporters::{
         formatter::{MessageFormatter, RenderContext},
         shared::attachment::ExportFile,
@@ -59,7 +64,35 @@ pub(crate) fn export_file<'a>(
         path: config.options.export_path.join(relative),
         media_type: attachment.mime_type(),
         name: attachment.filename().unwrap(),
+        live_photo_video: None,
     }
+}
+
+/// Config for the given export type that copies attachments without converting them.
+pub(crate) fn clone_config(export_type: ExportType) -> Config {
+    let mut options = Options::fake_options(export_type);
+    options.attachment_manager.mode = AttachmentManagerMode::Clone;
+    Config::fake_app(options)
+}
+
+/// An image attachment with rowid 7 whose still `IMG_0001.HEIC` is written to
+/// a fresh directory, with the Live Photo video `IMG_0001.MOV` beside it when
+/// `with_video` is set.
+pub(crate) fn live_photo_attachment(with_video: bool) -> Attachment {
+    let dir = unique_test_dir("live-photo-source");
+    let still = dir.join("IMG_0001.HEIC");
+    write(&still, b"still").unwrap();
+    if with_video {
+        write(dir.join("IMG_0001.MOV"), b"video").unwrap();
+    }
+
+    let mut attachment = Config::fake_attachment();
+    attachment.rowid = 7;
+    attachment.filename = Some(still.to_string_lossy().to_string());
+    attachment.transfer_name = Some("IMG_0001.HEIC".to_string());
+    attachment.uti = Some("public.heic".to_string());
+    attachment.mime_type = Some("image/heic".to_string());
+    attachment
 }
 
 /// Render a top-level message to a string.

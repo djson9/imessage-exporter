@@ -7,7 +7,7 @@ use crate::{
         formatter::{AttachmentRender, MessageFormatter},
         shared::{
             attachment::ExportFile,
-            test_support::{config, export_file},
+            test_support::{clone_config, config, export_file, live_photo_attachment},
         },
     },
 };
@@ -105,6 +105,7 @@ fn can_format_html_attachment_folder() {
         path: folder_path,
         media_type: MediaType::Unknown,
         name: "test_data",
+        live_photo_video: None,
     };
 
     let actual = exporter.render_attachment(&attachment, &file, &AttachmentMeta::default());
@@ -202,6 +203,7 @@ fn can_format_html_attachment_unknown() {
         path: PathBuf::from("Fake"),
         media_type: MediaType::Unknown,
         name: "test_data",
+        live_photo_video: None,
     };
 
     let actual = exporter.render_attachment(&attachment, &file, &AttachmentMeta::default());
@@ -400,6 +402,45 @@ fn can_format_html_attachment_audio_transcript() {
         actual,
         AttachmentRender::Embedded(
             "<div>\n    <audio controls src=\"Audio Message.caf\" type=\"x-caf; codecs=opus\"> </audio>\n</div>\n<hr>\n<span class=\"transcription\">Transcription: Test</span>".to_string()
+        )
+    );
+}
+
+#[test]
+fn can_format_html_attachment_live_photo() {
+    let config = clone_config(ExportType::Html);
+    let exporter = HTML::new(&config).unwrap();
+
+    let message = Config::fake_message();
+    let attachment = live_photo_attachment(true);
+
+    let AttachmentRender::Embedded(actual) =
+        exporter.format_attachment(&attachment, &message, &AttachmentMeta::default())
+    else {
+        panic!("expected AttachmentRender::Embedded");
+    };
+
+    assert_eq!(
+        actual,
+        "<img src=\"attachments/orphaned/7.HEIC\" loading=\"lazy\"><a class=\"live_photo\" href=\"attachments/orphaned/7.mov\">Live Photo video</a>"
+    );
+    assert_eq!(actual.matches("class=\"live_photo\"").count(), 1);
+}
+
+#[test]
+fn cant_format_html_attachment_live_photo_without_video() {
+    let config = clone_config(ExportType::Html);
+    let exporter = HTML::new(&config).unwrap();
+
+    let message = Config::fake_message();
+    let attachment = live_photo_attachment(false);
+
+    let actual = exporter.format_attachment(&attachment, &message, &AttachmentMeta::default());
+
+    assert_eq!(
+        actual,
+        AttachmentRender::Embedded(
+            "<img src=\"attachments/orphaned/7.HEIC\" loading=\"lazy\">".to_string()
         )
     );
 }

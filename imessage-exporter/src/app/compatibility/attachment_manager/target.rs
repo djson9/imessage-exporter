@@ -99,6 +99,7 @@ impl<'a> AttachmentTarget<'a> {
                 path: candidate,
                 media_type: attachment.mime_type(),
                 name: self.name,
+                live_photo_video: None,
             });
         }
 
@@ -112,6 +113,7 @@ impl<'a> AttachmentTarget<'a> {
                     path: converted,
                     media_type: converted_media_type(&mime_type, ext).unwrap_or(mime_type),
                     name: self.name,
+                    live_photo_video: None,
                 });
             }
         }

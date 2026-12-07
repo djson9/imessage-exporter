@@ -14,6 +14,8 @@ pub(crate) struct ExportFile<'a> {
     /// [`Attachment::filename()`](imessage_database::tables::attachment::Attachment::filename):
     /// `transfer_name`, else the stored path.
     pub name: &'a str,
+    /// Copy of the video half of a Live Photo, next to the exported still.
+    pub live_photo_video: Option<PathBuf>,
 }
 
 // MARK: Plan

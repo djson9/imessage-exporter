@@ -6,7 +6,12 @@ use plist::Value;
 use rusqlite::{Connection, Error, Result, Row};
 use sha1::{Digest, Sha1};
 
-use std::{borrow::Cow, fs::File, io::Read, path::Path};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     error::{attachment::AttachmentError, table::TableError},
@@ -57,6 +62,61 @@ pub(crate) const ATTACHMENT_COLUMNS: [&str; 10] = [
     "hide_attachment",
     "emoji_image_short_description",
 ];
+
+/// File extensions of the still half of a Live Photo, lowercase.
+const LIVE_PHOTO_STILL_EXTENSIONS: [&str; 4] = ["heic", "heif", "jpg", "jpeg"];
+/// File extensions of the video half of a Live Photo, in the order they are tried.
+const LIVE_PHOTO_VIDEO_EXTENSIONS: [&str; 2] = ["MOV", "mov"];
+
+// MARK: Live Photos
+/// Return the video half of the Live Photo whose still image is the file at `still`,
+/// when that video is on disk.
+///
+/// Messages stores a Live Photo as two files in one directory: the still image, which
+/// has a row in the `attachment` table, and a QuickTime movie with the same name and a
+/// `MOV` extension, which has no row of its own. Anything that only follows the table
+/// sees the still and never the movie.
+///
+/// Use [`Attachment::live_photo_video_path()`] to resolve the stored path of an
+/// attachment row first, including for iOS backups.
+///
+/// # Example:
+///
+/// ```no_run
+/// use std::path::Path;
+/// use imessage_database::tables::attachment::live_photo_video;
+///
+/// let still = Path::new("/Users/me/Library/Messages/Attachments/3d/13/GUID/IMG_0001.HEIC");
+/// if let Some(video) = live_photo_video(still) {
+///     println!("{}", video.display()); // .../GUID/IMG_0001.MOV
+/// }
+/// ```
+#[must_use]
+pub fn live_photo_video(still: &Path) -> Option<PathBuf> {
+    live_photo_video_candidates(still.to_str()?)
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+/// The paths where the video half of a Live Photo would be, given the path of its still:
+/// the same path with each of [`LIVE_PHOTO_VIDEO_EXTENSIONS`]. Empty when `still` does
+/// not have one of [`LIVE_PHOTO_STILL_EXTENSIONS`].
+fn live_photo_video_candidates(still: &str) -> Vec<String> {
+    let Some((stem, extension)) = still.rsplit_once('.') else {
+        return Vec::new();
+    };
+    if !LIVE_PHOTO_STILL_EXTENSIONS
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+    {
+        return Vec::new();
+    }
+    LIVE_PHOTO_VIDEO_EXTENSIONS
+        .iter()
+        .map(|video| format!("{stem}.{video}"))
+        .collect()
+}
 
 // MARK: MediaType
 /// Represents the [MIME type](https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/MIME_Types) of a message's attachment data
@@ -432,7 +492,63 @@ impl Attachment {
         db_path: &Path,
         custom_attachment_root: Option<&str>,
     ) -> Option<String> {
-        let mut path_str = self.filename.clone()?;
+        Attachment::resolve_stored_path(
+            self.filename.as_deref()?,
+            platform,
+            db_path,
+            custom_attachment_root,
+        )
+    }
+
+    /// Return the path of the video half of a Live Photo, when this attachment is the
+    /// still half and the video is on disk.
+    ///
+    /// The video has no row in the `attachment` table: Messages keeps it beside the still
+    /// under the same name with a `MOV` extension. See [`live_photo_video()`].
+    ///
+    /// The arguments are those of [`resolved_attachment_path()`](Self::resolved_attachment_path).
+    /// For an encrypted iOS backup the returned file is encrypted, like any other
+    /// attachment in the backup.
+    ///
+    /// # Example:
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use imessage_database::{tables::attachment::Attachment, util::platform::Platform};
+    ///
+    /// fn print_video(attachment: &Attachment, db_path: &Path) {
+    ///     if let Some(video) = attachment.live_photo_video_path(&Platform::macOS, db_path, None) {
+    ///         println!("{}", video.display());
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn live_photo_video_path(
+        &self,
+        platform: &Platform,
+        db_path: &Path,
+        custom_attachment_root: Option<&str>,
+    ) -> Option<PathBuf> {
+        if self.is_sticker {
+            return None;
+        }
+        live_photo_video_candidates(self.filename.as_deref()?)
+            .into_iter()
+            .filter_map(|stored| {
+                Attachment::resolve_stored_path(&stored, platform, db_path, custom_attachment_root)
+            })
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+    }
+
+    /// Resolve a path as stored in the `filename` column for the given platform.
+    fn resolve_stored_path(
+        stored: &str,
+        platform: &Platform,
+        db_path: &Path,
+        custom_attachment_root: Option<&str>,
+    ) -> Option<String> {
+        let mut path_str = stored.to_string();
 
         // Apply custom attachment path, if provided
         if matches!(platform, Platform::macOS)
@@ -681,7 +797,7 @@ mod tests {
         tables::{
             attachment::{
                 Attachment, AttachmentAttribution, DEFAULT_ATTACHMENT_ROOT, DEFAULT_SMS_ROOT,
-                DEFAULT_STICKER_CACHE_ROOT, MediaType,
+                DEFAULT_STICKER_CACHE_ROOT, MediaType, live_photo_video,
             },
             table::get_connection,
         },
@@ -1122,5 +1238,151 @@ mod tests {
 
         assert_eq!(attachment.get_attribution(&db), None);
         assert_eq!(attachment.get_sticker_source_application_name(&db), None);
+    }
+
+    // MARK: Live Photos
+
+    /// A fresh directory for one test's files.
+    fn live_photo_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "imessage-database-live-photo-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn can_find_live_photo_video() {
+        let dir = live_photo_dir("found");
+        let still = dir.join("IMG_0001.HEIC");
+        touch(&still);
+        touch(&dir.join("IMG_0001.MOV"));
+
+        let video = live_photo_video(&still).unwrap();
+        assert!(video.is_file());
+        assert!(
+            video
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .eq_ignore_ascii_case("IMG_0001.MOV")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn can_find_live_photo_video_of_jpeg() {
+        let dir = live_photo_dir("jpeg");
+        let still = dir.join("IMG_0002.jpeg");
+        touch(&still);
+        touch(&dir.join("IMG_0002.mov"));
+
+        assert!(live_photo_video(&still).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cant_find_live_photo_video_missing() {
+        let dir = live_photo_dir("missing");
+        let still = dir.join("IMG_0003.HEIC");
+        touch(&still);
+        // A movie with a different name is not this photo's video
+        touch(&dir.join("IMG_9999.MOV"));
+
+        assert_eq!(live_photo_video(&still), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cant_find_live_photo_video_for_other_types() {
+        let dir = live_photo_dir("other");
+        // A movie is not the still half of anything, and must not find itself
+        let movie = dir.join("IMG_0004.MOV");
+        touch(&movie);
+        assert_eq!(live_photo_video(&movie), None);
+
+        // Only HEIC and JPEG stills are Live Photos
+        let png = dir.join("IMG_0004.png");
+        touch(&png);
+        assert_eq!(live_photo_video(&png), None);
+
+        // No extension at all
+        assert_eq!(live_photo_video(&dir.join("IMG_0004")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn can_get_live_photo_video_path_macos() {
+        let dir = live_photo_dir("macos");
+        let still = dir.join("ab/cd/GUID/IMG_0005.HEIC");
+        touch(&still);
+        touch(&dir.join("ab/cd/GUID/IMG_0005.MOV"));
+
+        let mut attachment = sample_attachment();
+        attachment.filename = Some(still.to_str().unwrap().to_string());
+        assert!(
+            attachment
+                .live_photo_video_path(&Platform::macOS, Path::new("fake_root"), None)
+                .is_some()
+        );
+
+        // Stickers are never Live Photos
+        attachment.is_sticker = true;
+        assert_eq!(
+            attachment.live_photo_video_path(&Platform::macOS, Path::new("fake_root"), None),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn can_get_live_photo_video_path_macos_custom_root() {
+        let dir = live_photo_dir("custom");
+        touch(&dir.join("Attachments/ab/cd/GUID/IMG_0006.jpg"));
+        touch(&dir.join("Attachments/ab/cd/GUID/IMG_0006.MOV"));
+
+        let mut attachment = sample_attachment();
+        attachment.filename = Some(format!("{DEFAULT_ATTACHMENT_ROOT}/ab/cd/GUID/IMG_0006.jpg"));
+        let video = attachment
+            .live_photo_video_path(&Platform::macOS, Path::new("fake_root"), dir.to_str())
+            .unwrap();
+        assert!(video.starts_with(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn can_get_live_photo_video_path_ios() {
+        let backup = live_photo_dir("ios");
+        // A backup stores each file under the hash of its domain and path
+        let stored_video = "~/Library/SMS/Attachments/ab/cd/GUID/IMG_0007.MOV";
+        let hashed = Attachment::gen_ios_attachment(stored_video, &backup).unwrap();
+        touch(Path::new(&hashed));
+
+        let mut attachment = sample_attachment();
+        attachment.filename =
+            Some("~/Library/SMS/Attachments/ab/cd/GUID/IMG_0007.HEIC".to_string());
+        assert_eq!(
+            attachment.live_photo_video_path(&Platform::iOS, &backup, None),
+            Some(PathBuf::from(hashed))
+        );
+        std::fs::remove_dir_all(&backup).unwrap();
+    }
+
+    #[test]
+    fn cant_get_live_photo_video_path_without_filename() {
+        let mut attachment = sample_attachment();
+        attachment.filename = None;
+        assert_eq!(
+            attachment.live_photo_video_path(&Platform::macOS, Path::new("fake_root"), None),
+            None
+        );
     }
 }
